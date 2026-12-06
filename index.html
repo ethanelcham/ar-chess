@@ -14,7 +14,8 @@
   #hud .panel{pointer-events:auto}
   .top{position:absolute;top:0;left:0;right:0;padding:calc(env(safe-area-inset-top) + 8px) 10px 8px;background:linear-gradient(#000a,#0000);display:flex;flex-direction:column;gap:4px}
   #status{font-weight:700;font-size:17px;text-shadow:0 1px 3px #000}
-  #net{font-size:12px;opacity:.85}
+  #net{font-size:12px;opacity:.9;text-shadow:0 1px 2px #000}
+  .dot{display:inline-block;width:8px;height:8px;border-radius:50%;margin-right:6px;background:#9ca3af;vertical-align:middle}.dot.on{background:#22c55e}.dot.wait{background:#f59e0b}.dot.err{background:#ef4444}
   .cap{font-size:20px;line-height:22px;min-height:22px;text-shadow:0 1px 2px #000;letter-spacing:1px}
   .bottom{position:absolute;bottom:0;left:0;right:0;padding:8px 8px calc(env(safe-area-inset-bottom) + 10px);display:flex;flex-wrap:wrap;gap:6px;justify-content:center;background:linear-gradient(#0000,#000a)}
   button{font:inherit;font-size:15px;border:0;border-radius:12px;padding:10px 13px;background:#ffffffe6;color:#111;font-weight:600}
@@ -55,6 +56,7 @@
   <button id="btnDesk" class="ghost">3D board only (no camera)</button>
   <p id="hint">Real board works on any phone: point it at a real chessboard or a <a href="./checkerboard.png" target="_blank">printed board</a> and the pieces stay on it.</p>
   <p id="arNote"></p>
+  <button id="btnForget" class="ghost" style="display:none">Don't rejoin, start fresh</button>
 </div>
 
 <div id="hud">
@@ -85,17 +87,18 @@
     <div style="font-size:20px;font-weight:800">Play online</div>
     <div id="onlineMain">
       <button class="primary" id="btnCreate" style="width:100%">Create game (you play White)</button>
-      <div style="margin:10px 0;opacity:.7">or join a friend</div>
-      <input id="joinCode" maxlength="6" placeholder="CODE" autocomplete="off">
+      <div style="margin:10px 0;opacity:.7">or join a friend with their code</div>
+      <input id="joinCode" maxlength="6" placeholder="CODE" autocomplete="off" autocapitalize="characters">
       <button id="btnJoin" style="width:100%;margin-top:8px">Join</button>
     </div>
     <div id="onlineHost" style="display:none">
-      <div>Your room code</div>
+      <div id="codeLabel">Your room code</div>
       <div id="code">-----</div>
-      <button id="btnShare" class="primary">Share link</button>
+      <button id="btnShare" class="primary">Share invite link</button>
       <div id="shareLink" style="font-size:12px;word-break:break-all;opacity:.8"></div>
     </div>
     <div id="onlineStatus" style="font-size:14px;opacity:.85"></div>
+    <div style="font-size:11px;opacity:.6">Free and no sign-up: moves go straight between the two phones. Leave the page and come back, it reconnects to the same game.</div>
     <button class="ghost" id="btnLeave" style="display:none">Leave online game</button>
     <button class="ghost" id="btnCloseOnline">Close</button>
   </div>
@@ -234,6 +237,7 @@ function refresh() {
 }
 const GLYPH = { w: { p: '♙', n: '♘', b: '♗', r: '♖', q: '♕', k: '♔' }, b: { p: '♟', n: '♞', b: '♝', r: '♜', q: '♛', k: '♚' } };
 function updateHud() {
+  if (net.code) save();
   const h = game.history({ verbose: true });
   const takenBy = { w: [], b: [] };
   for (const m of h) if (m.captured) takenBy[m.color].push(GLYPH[m.color === 'w' ? 'b' : 'w'][m.captured]);
@@ -241,7 +245,7 @@ function updateHud() {
   $('capB').textContent = takenBy.b.length ? 'Black took: ' + takenBy.b.join('') : '';
   const side = game.turn() === 'w' ? 'White' : 'Black';
   let s = `${side} to move` + (game.in_check() ? ' (check!)' : '');
-  if (net.color) s += net.color === game.turn() ? ' (you)' : ' (opponent)';
+  if (net.color) s += net.color === game.turn() ? ' · your move' : " · opponent's move";
   let over = '';
   if (game.in_checkmate()) over = `Checkmate! ${game.turn() === 'w' ? 'Black' : 'White'} wins`;
   else if (game.in_stalemate()) over = 'Stalemate: draw';
@@ -280,85 +284,210 @@ function doMove(from, to, promotion = 'q', remote = false) {
 }
 function newGame(remote = false) { game.reset(); selected = null; legal = []; if (!remote) netSend({ t: 'new' }); refresh(); }
 
-// ---------- online (PeerJS) ----------
-const net = { peer: null, conn: null, color: null, code: null, host: false, retry: null };
+// ---------- online (PeerJS: free public broker, moves go phone to phone) ----------
+const net = { peer: null, conn: null, color: null, code: null, host: false, retry: null, token: null, guest: null, resume: false, lastRx: 0, tries: 0, link: '', state: 'off' };
 const PREFIX = 'archess-ae-';
-function setNet(msg) { $('net').textContent = msg; $('onlineStatus').textContent = msg; }
-function netSend(o) { if (net.conn && net.conn.open) net.conn.send(o); }
+const STORE = 'archess-online-v1';
+const DEAD_MS = 12000;
+const cleanCode = c => String(c || '').toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 6);
+const randTok = () => Math.random().toString(36).slice(2) + Date.now().toString(36);
+function linkFor(code) { return location.origin + location.pathname + '?join=' + code; }
+function save() {
+  if (!net.code) return;
+  try { localStorage.setItem(STORE, JSON.stringify({ code: net.code, host: net.host, color: net.color, token: net.token, guest: net.guest, moves: movesList(), ts: Date.now() })); } catch (e) {}
+}
+function loadSaved() { try { const s = JSON.parse(localStorage.getItem(STORE) || 'null'); if (s && s.code && Date.now() - s.ts < 864e5) return s; } catch (e) {} return null; }
+function clearSaved() { try { localStorage.removeItem(STORE); } catch (e) {} }
+function syncPanel() {
+  const inGame = !!net.code;
+  $('onlineMain').style.display = inGame ? 'none' : 'block';
+  $('onlineHost').style.display = inGame ? 'block' : 'none';
+  $('btnLeave').style.display = inGame ? 'block' : 'none';
+  if (inGame) {
+    $('codeLabel').textContent = net.host ? 'Your room code (you are White)' : 'Room code (you are Black)';
+    $('code').textContent = net.code; net.link = linkFor(net.code); $('shareLink').textContent = net.link;
+  }
+  $('btnOnline').textContent = !inGame ? 'Online' : net.state === 'on' ? 'Online ●' : 'Online ○';
+}
+function setNet(msg, state) {
+  if (state) net.state = state;
+  const el = $('net'); el.textContent = '';
+  if (msg) { const d = document.createElement('span'); d.className = 'dot ' + net.state; el.append(d, msg); }
+  $('onlineStatus').textContent = msg || '';
+  syncPanel();
+}
+function netSend(o) { if (net.conn && net.conn.open) try { net.conn.send(o); } catch (e) {} }
 function movesList() { return game.history({ verbose: true }).map(m => ({ from: m.from, to: m.to, promotion: m.promotion })); }
 function adopt(moves) {
   game.reset();
-  for (const m of moves) if (!game.move(m)) break;
+  for (const m of moves || []) if (!game.move({ from: m.from, to: m.to, promotion: m.promotion || 'q' })) break;
   selected = null; legal = []; refresh();
 }
+const sameMove = (a, b) => a && b && a.from === b.from && a.to === b.to;
 function onData(d) {
+  net.lastRx = Date.now();
+  if (!d || typeof d !== 'object') return;
+  if (d.t === 'ping') { netSend({ t: 'pong' }); return; }
+  if (d.t === 'pong') return;
+  if (d.t === 'full') { const c = net.code; leave(); setNet(`Room ${c} already has two players.`, 'err'); $('online').style.display = 'flex'; return; }
   if (d.t === 'hello') {
-    const mine = movesList(), theirs = d.moves || [];
-    const prefix = (a, b) => a.every((m, i) => b[i] && b[i].from === m.from && b[i].to === m.to);
-    if (theirs.length > mine.length && prefix(mine, theirs)) adopt(theirs);
-    else if (!net.host && !(mine.length >= theirs.length && prefix(theirs, mine))) adopt(theirs);
+    const mine = movesList(), theirs = Array.isArray(d.moves) ? d.moves : [];
+    const prefix = (a, b) => a.every((m, i) => sameMove(m, b[i]));
+    if (net.host) {
+      // host is the referee: only accept one extra move, made by the guest on the guest's turn
+      if (theirs.length === mine.length + 1 && prefix(mine, theirs) && game.turn() !== net.color) {
+        const m = theirs[theirs.length - 1];
+        if (!doMove(m.from, m.to, m.promotion, true)) {}
+      }
+      if (!(theirs.length === movesList().length && prefix(theirs, movesList()))) netSend({ t: 'hello', moves: movesList(), resync: true });
+    } else {
+      if (!(theirs.length === mine.length && prefix(mine, theirs))) {
+        // keep my one unsent move if the host simply has not seen it yet
+        if (theirs.length + 1 === mine.length && prefix(theirs, mine) && game.turn() !== net.color) netSend({ t: 'hello', moves: mine });
+        else adopt(theirs);
+      }
+    }
+    save();
   } else if (d.t === 'move') {
     const n = game.history().length;
     if (d.ply < n) return;
-    if (d.ply > n || !doMove(d.from, d.to, d.promotion, true)) netSend({ t: 'hello', moves: movesList(), resync: true });
-  } else if (d.t === 'new') newGame(true);
+    // turn enforcement + legality: the opponent may only move on their own turn, and chess.js rejects illegal moves
+    if (d.ply > n || game.turn() === net.color || !doMove(d.from, d.to, d.promotion, true)) netSend({ t: 'hello', moves: movesList(), resync: true });
+  } else if (d.t === 'new') { newGame(true); toast('Opponent started a new game'); }
 }
+function youAre() { return `you are ${net.color === 'w' ? 'White' : 'Black'}`; }
 function wire(conn) {
+  if (net.conn && net.conn !== conn) { const old = net.conn; net.conn = null; try { old.close(); } catch (e) {} }
   net.conn = conn;
-  conn.on('open', () => { setNet(`Online: connected. You are ${net.color === 'w' ? 'White' : 'Black'}.`); conn.send({ t: 'hello', moves: movesList() }); $('online').style.display = 'none'; toast('Connected!'); refresh(); });
+  const openT = setTimeout(() => { if (net.conn === conn && !conn.open) { try { conn.close(); } catch (e) {} lost(conn); } }, 15000);
+  conn.on('open', () => {
+    clearTimeout(openT); if (net.conn !== conn) return;
+    net.tries = 0; net.lastRx = Date.now();
+    setNet(`Room ${net.code} · connected · ${youAre()}`, 'on');
+    conn.send({ t: 'hello', moves: movesList() });
+    $('online').style.display = 'none'; toast('Connected!'); refresh();
+  });
   conn.on('data', onData);
-  conn.on('close', () => { if (net.conn !== conn) return; setNet('Opponent disconnected. Reconnecting…'); if (!net.host) scheduleRejoin(); });
-  conn.on('error', e => console.warn('conn', e));
+  conn.on('close', () => { clearTimeout(openT); lost(conn); });
+  conn.on('error', e => { console.warn('conn', e); lost(conn); });
 }
-function scheduleRejoin() { clearTimeout(net.retry); net.retry = setTimeout(() => { if (net.code && !net.host) connectTo(net.code); }, 2500); }
-function connectTo(code) {
-  if (!net.peer || net.peer.destroyed) return;
-  if (net.peer.disconnected) { net.peer.reconnect(); }
-  wire(net.peer.connect(PREFIX + code, { reliable: true }));
+function lost(conn) {
+  if (net.conn !== conn) return;
+  net.conn = null;
+  if (!net.code) return;
+  if (net.host) { setNet(`Room ${net.code} · opponent disconnected, waiting for them to come back…`, 'wait'); return; }
+  net.tries++;
+  setNet(net.tries >= 3 ? `Can't reach the other phone yet (try ${net.tries}). Some strict Wi-Fi or mobile networks block this: try both on the same Wi-Fi, or swap Wi-Fi/mobile data.` : `Reconnecting to room ${net.code}…`, 'wait');
+  scheduleRejoin();
+}
+function scheduleRejoin(ms) {
+  clearTimeout(net.retry);
+  if (!net.code || net.host) return;
+  net.retry = setTimeout(connectTo, ms ?? Math.min(2000 * Math.pow(1.4, net.tries), 10000));
 }
 function makePeer(id) {
   const p = id ? new Peer(id, { debug: 1 }) : new Peer({ debug: 1 });
-  p.on('disconnected', () => { if (!p.destroyed) setTimeout(() => !p.destroyed && p.reconnect(), 1500); });
+  p.on('disconnected', () => { setTimeout(() => { if (!p.destroyed && p.disconnected && net.peer === p) try { p.reconnect(); } catch (e) {} }, 1500); });
   return p;
+}
+// ----- guest side -----
+function makeGuestPeer() {
+  const p = net.peer = makePeer();
+  p.on('open', () => { if (net.peer === p) connectTo(); });
+  p.on('error', e => {
+    if (net.peer !== p) return;
+    if (e.type === 'peer-unavailable') { net.tries++; setNet(`Room ${net.code} isn't open right now (host offline or code wrong). Retrying…`, 'wait'); scheduleRejoin(); }
+    else if (e.type === 'browser-incompatible') setNet("This browser can't play online (no WebRTC).", 'err');
+    else { setNet('Connection problem, retrying…', 'wait'); scheduleRejoin(); }
+  });
+}
+function connectTo() {
+  if (!net.code || net.host) return;
+  const p = net.peer;
+  if (!p || p.destroyed) { makeGuestPeer(); return; }
+  if (p.disconnected) { try { p.reconnect(); } catch (e) {} scheduleRejoin(); return; }
+  if (!p.open) { scheduleRejoin(); return; }
+  if (net.conn && net.conn.open) return;
+  wire(p.connect(PREFIX + net.code, { reliable: true, metadata: { token: net.token } }));
+}
+// ----- host side -----
+function openHost() {
+  const code = net.code;
+  const p = net.peer = makePeer(PREFIX + code);
+  p.on('open', () => {
+    if (net.peer !== p) return;
+    net.resume = true; // from now on, any re-open keeps this code
+    setNet(net.guest ? `Room ${code} · waiting for your opponent to reconnect…` : `Room ${code} · waiting for opponent… share the code or link`, 'wait');
+    save();
+  });
+  p.on('connection', c => {
+    if (net.peer !== p) return;
+    const tok = c.metadata && c.metadata.token;
+    const alive = net.conn && net.conn.open && Date.now() - net.lastRx < DEAD_MS;
+    if (net.guest && tok !== net.guest && alive) { c.on('open', () => { try { c.send({ t: 'full' }); } catch (e) {} setTimeout(() => c.close(), 800); }); return; }
+    net.guest = tok || null; save();
+    wire(c);
+  });
+  p.on('error', e => {
+    if (net.peer !== p) return;
+    if (e.type === 'unavailable-id') {
+      try { p.destroy(); } catch (x) {}
+      if (!net.resume) { net.code = randCode(); save(); openHost(); return; }   // brand new room: just pick another code
+      setNet(`Reopening room ${code}…`, 'wait');                                // our old session still holds it: wait for the server to free it
+      clearTimeout(net.retry); net.retry = setTimeout(() => { if (net.code === code && net.host) openHost(); }, 3000); return;
+    }
+    if (e.type === 'browser-incompatible') { setNet("This browser can't play online (no WebRTC).", 'err'); return; }
+    if (e.type === 'peer-unavailable') return;
+    setNet(`Room ${code} · connection to game server lost, retrying…`, 'wait');
+    clearTimeout(net.retry); net.retry = setTimeout(() => { if (net.code === code && net.host && (!net.peer || net.peer.destroyed)) openHost(); }, 4000);
+  });
 }
 function randCode() { const a = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789'; let s = ''; for (let i = 0; i < 5; i++) s += a[Math.floor(Math.random() * a.length)]; return s; }
 function leave() {
   clearTimeout(net.retry);
-  if (net.peer) net.peer.destroy();
-  Object.assign(net, { peer: null, conn: null, color: null, code: null, host: false });
-  setNet(''); $('onlineHost').style.display = 'none'; $('onlineMain').style.display = 'block'; $('btnLeave').style.display = 'none'; refresh();
+  const p = net.peer; net.peer = null; net.conn = null;
+  if (p) try { p.destroy(); } catch (e) {}
+  clearSaved();
+  Object.assign(net, { color: null, code: null, host: false, guest: null, token: null, resume: false, tries: 0 });
+  setNet('', 'off'); refresh();
 }
 function createGame() {
-  if (net.peer) leave();
-  const code = randCode();
-  Object.assign(net, { code, host: true, color: 'w' });
-  const p = net.peer = makePeer(PREFIX + code);
-  setNet('Connecting to game server…');
-  p.on('open', () => {
-    $('code').textContent = code;
-    const link = location.origin + location.pathname + '?join=' + code;
-    $('shareLink').textContent = link; net.link = link;
-    $('onlineMain').style.display = 'none'; $('onlineHost').style.display = 'block'; $('btnLeave').style.display = 'block';
-    setNet(`Room ${code}: waiting for opponent…`);
-  });
-  p.on('connection', c => {
-    if (net.conn && net.conn.open && net.conn !== c) { try { net.conn.close(); } catch (e) {} }
-    wire(c);
-  });
-  p.on('error', e => { if (e.type === 'unavailable-id') { leave(); createGame(); } else setNet('Online error: ' + e.type); });
+  if (net.code) leave();
+  Object.assign(net, { code: randCode(), host: true, color: 'w', guest: null, token: null, resume: false, tries: 0 });
   viewBlack = false; newGame(true);
+  setNet('Connecting to game server…', 'wait');
+  openHost();
 }
 function joinGame(code) {
-  code = (code || '').trim().toUpperCase(); if (code.length < 4) { toast('Enter the room code'); return; }
-  if (net.peer) leave();
-  Object.assign(net, { code, host: false, color: 'b' });
-  const p = net.peer = makePeer();
-  setNet(`Joining ${code}…`); $('btnLeave').style.display = 'block';
-  p.on('open', () => connectTo(code));
-  p.on('error', e => { setNet(e.type === 'peer-unavailable' ? `Room ${code} not found yet, retrying…` : 'Online error: ' + e.type); scheduleRejoin(); });
-  viewBlack = true; newGame(true);
+  code = cleanCode(code); if (code.length < 4) { toast('Enter the room code'); return; }
+  if (net.code) leave();
+  Object.assign(net, { code, host: false, color: 'b', token: randTok(), guest: null, resume: false, tries: 0 });
+  viewBlack = true; newGame(true); save();
+  setNet(`Joining room ${code}…`, 'wait');
+  makeGuestPeer();
 }
-window.__chess = { game, pick, net, refresh, state: () => ({ fen: game.fen(), mode, track: { visible: boardRoot.visible, seen: track.seen, fps: track.fps }, net: { color: net.color, open: !!(net.conn && net.conn.open), code: net.code } }), createGame, joinGame };
+function resumeOnline(s) {
+  Object.assign(net, { code: s.code, host: !!s.host, color: s.color, token: s.token || randTok(), guest: s.guest || null, resume: true, tries: 0 });
+  viewBlack = net.color === 'b'; adopt(s.moves);
+  if (net.host) { setNet(`Reopening room ${net.code}…`, 'wait'); openHost(); }
+  else { setNet(`Rejoining room ${net.code}…`, 'wait'); makeGuestPeer(); }
+}
+// heartbeat: notices a dead link within ~12 s (phones sleeping, network switch) and reconnects
+setInterval(() => {
+  if (!net.code) return;
+  if (net.conn && net.conn.open) {
+    netSend({ t: 'ping' });
+    if (Date.now() - net.lastRx > DEAD_MS) { const c = net.conn; try { c.close(); } catch (e) {} lost(c); }
+  }
+  if (net.peer && !net.peer.destroyed && net.peer.disconnected) try { net.peer.reconnect(); } catch (e) {}
+}, 3000);
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden || !net.code) return;
+  if (net.peer && !net.peer.destroyed && net.peer.disconnected) try { net.peer.reconnect(); } catch (e) {}
+  if (net.conn && net.conn.open) netSend({ t: 'ping' });
+  else if (!net.host) { net.tries = 0; scheduleRejoin(300); }
+});
+window.__chess = { game, pick, net, refresh, state: () => ({ fen: game.fen(), mode, track: { visible: boardRoot.visible, seen: track.seen, fps: track.fps }, net: { color: net.color, open: !!(net.conn && net.conn.open), code: net.code, host: net.host, state: net.state, msg: $('net').textContent } }), createGame, joinGame, leave };
 
 // ---------- picking ----------
 const ray = new THREE.Raycaster();
@@ -505,7 +634,9 @@ function enterHud() {
   if (mode !== 'xr' && mode !== 'cam') $('btnPlace').style.display = 'none';
   if (mode === 'cam') $('btnPlace').textContent = 'Recentre';
   refresh();
-  if (pendingJoin) { joinGame(pendingJoin); pendingJoin = null; }
+  if (pendingResume) { resumeOnline(pendingResume); pendingResume = null; }
+  else if (pendingJoin) { joinGame(pendingJoin); pendingJoin = null; }
+  if (net.code) history.replaceState(null, '', location.pathname);
 }
 
 // ---------- WebXR frame: hit test, placement, anchor ----------
@@ -662,8 +793,15 @@ $('btnJoin').onclick = () => joinGame($('joinCode').value);
 $('btnLeave').onclick = leave;
 $('btnShare').onclick = async () => { try { if (navigator.share) await navigator.share({ title: 'AR Chess', text: `Join my AR Chess game, code ${net.code}`, url: net.link }); else { await navigator.clipboard.writeText(net.link); toast('Link copied'); } } catch (e) {} };
 
-let pendingJoin = new URLSearchParams(location.search).get('join');
-if (pendingJoin) { $('startInfo').textContent = `You're joining game ${pendingJoin.toUpperCase()} (you play Black). Pick a view to start.`; }
+let pendingJoin = cleanCode(new URLSearchParams(location.search).get('join')) || null;
+let pendingResume = loadSaved();
+if (pendingResume && pendingJoin && pendingJoin !== pendingResume.code) pendingResume = null; // a new invite link wins
+if (pendingResume) {
+  pendingJoin = null;
+  $('startInfo').textContent = `Back to online game ${pendingResume.code} (you are ${pendingResume.color === 'w' ? 'White' : 'Black'}). Pick a view and it reconnects.`;
+  $('btnForget').style.display = 'block';
+} else if (pendingJoin) { $('startInfo').textContent = `You're joining game ${pendingJoin} (you play Black). Pick a view to start.`; }
+$('btnForget').onclick = () => { clearSaved(); pendingResume = null; $('btnForget').style.display = 'none'; $('startInfo').textContent = 'Put a chessboard in your room and play: pass and play on one phone, or online against another phone.'; };
 const isAndroid = /Android/i.test(navigator.userAgent), isIOS = /iPhone|iPad|iPod/i.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
 function arNote(html) { $('arNote').innerHTML = html; $('arNote').style.display = 'block'; }
 const PLAY_AR = 'https://play.google.com/store/apps/details?id=com.google.ar.core';

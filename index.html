@@ -32,6 +32,11 @@
   #banner{position:absolute;left:50%;top:45%;transform:translate(-50%,-50%);background:#000d;border-radius:16px;padding:18px 22px;text-align:center;display:none;font-size:22px;font-weight:800}
   #banner button{margin-top:10px}
   #hint{font-size:12px;opacity:.8}
+  #badge{position:absolute;top:calc(env(safe-area-inset-top) + 8px);right:10px;font-size:11px;font-weight:800;letter-spacing:1px;padding:4px 8px;border-radius:8px;background:#000a;border:1px solid #fff6;pointer-events:auto}
+  #badge.xr{background:#0f766ecc}#badge.board{background:#7c3aedcc}#badge.cam{background:#b45309cc}
+  #arNote{font-size:13px;max-width:340px;opacity:.85;line-height:1.35;background:#ffffff14;border-radius:10px;padding:8px 10px;display:none}
+  #arNote a,#start a{color:#8ec5ff}
+  #lost{position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);background:#000b;padding:12px 18px;border-radius:14px;font-weight:700;display:none;text-align:center}
 </style>
 <script type="importmap">
 {"imports":{"three":"./lib/three.module.js","three/addons/":"./lib/addons/"}}
@@ -45,12 +50,16 @@
   <h1>♞ AR Chess</h1>
   <p id="startInfo">Put a chessboard in your room and play: pass and play on one phone, or online against another phone.</p>
   <button id="btnAR" class="primary" style="display:none">Start AR (place on a surface)</button>
-  <button id="btnCam" class="primary">Start camera view</button>
+  <button id="btnBoard" class="primary">Real board (point at a chessboard)</button>
+  <button id="btnCam" class="ghost">Camera view (motion only)</button>
   <button id="btnDesk" class="ghost">3D board only (no camera)</button>
-  <p id="hint">iPhone: tap Start, then allow camera and motion.</p>
+  <p id="hint">Real board works on any phone: point it at a real chessboard or a <a href="./checkerboard.png" target="_blank">printed board</a> and the pieces stay on it.</p>
+  <p id="arNote"></p>
 </div>
 
 <div id="hud">
+  <div id="badge">3D</div>
+  <div id="lost">Point at the board<div style="font-size:12px;font-weight:500;opacity:.8;margin-top:4px">Whole board in view, good light</div></div>
   <div class="top">
     <div id="status" class="panel">White to move</div>
     <div id="net"></div>
@@ -66,6 +75,7 @@
     <button id="btnBigger">+</button>
     <button id="btnRotate">⟳</button>
     <button id="btnPlace">Re-place</button>
+    <button id="btnPrint" style="display:none">Print board</button>
     <button id="btnNew">New</button>
   </div>
 </div>
@@ -100,7 +110,7 @@ import { Chess } from './lib/chess.js';
 
 const $ = id => document.getElementById(id);
 const game = new Chess();
-let mode = null;            // 'xr' | 'cam' | 'desk'
+let mode = null;            // 'xr' | 'cam' | 'board' | 'desk'
 let viewBlack = false;      // board shown from black's side
 let selected = null, legal = [];
 const SQ = 0.05;            // metres per square
@@ -212,6 +222,7 @@ function refresh() {
     if (sq === selected) c.lerp(new THREE.Color(0x3b82f6), 0.6);
     if (sq === chk) c.lerp(new THREE.Color(0xef4444), 0.8);
     tiles[sq].material.color.copy(c);
+    if (mode === 'board') { const hi = (lm && (sq === lm.from || sq === lm.to)) || sq === selected || sq === chk; tiles[sq].material.transparent = true; tiles[sq].material.opacity = hi ? 0.6 : 0.16; tiles[sq].material.depthWrite = false; }
   }
   for (const m of legal) {
     const mk = new THREE.Mesh(m.captured ? ringGeo : dotGeo, markMat);
@@ -347,7 +358,7 @@ function joinGame(code) {
   p.on('error', e => { setNet(e.type === 'peer-unavailable' ? `Room ${code} not found yet, retrying…` : 'Online error: ' + e.type); scheduleRejoin(); });
   viewBlack = true; newGame(true);
 }
-window.__chess = { game, pick, net, refresh, state: () => ({ fen: game.fen(), mode, net: { color: net.color, open: !!(net.conn && net.conn.open), code: net.code } }), createGame, joinGame };
+window.__chess = { game, pick, net, refresh, state: () => ({ fen: game.fen(), mode, track: { visible: boardRoot.visible, seen: track.seen, fps: track.fps }, net: { color: net.color, open: !!(net.conn && net.conn.open), code: net.code } }), createGame, joinGame };
 
 // ---------- picking ----------
 const ray = new THREE.Raycaster();
@@ -379,7 +390,7 @@ canvas.addEventListener('pointerdown', e => {
 canvas.addEventListener('pointermove', e => {
   const p = ptrs.get(e.pointerId); if (!p) return;
   p.x = e.clientX; p.y = e.clientY;
-  if (ptrs.size === 2 && g0 && mode !== 'desk') {
+  if (ptrs.size === 2 && g0 && mode !== 'desk' && mode !== 'board') {
     const t = two();
     boardRoot.scale.setScalar(THREE.MathUtils.clamp(g0.s * t.d / g0.d, 0.3, 6));
     boardRoot.rotation.y = g0.r - (t.ang - g0.ang);
@@ -428,7 +439,7 @@ function placeInFront() {
 }
 
 // ---------- WebXR ----------
-let xrHitSource = null, xrPlaced = false;
+let xrHitSource = null, xrPlaced = false, xrAnchor = null, xrPlaceReq = false, xrAnchorsOK = false;
 const reticle = new THREE.Mesh(new THREE.RingGeometry(0.06, 0.08, 32).rotateX(-Math.PI / 2), new THREE.MeshBasicMaterial({ color: 0x5eead4 }));
 reticle.matrixAutoUpdate = false; reticle.visible = false; scene.add(reticle);
 const controller = renderer.xr.getController(0); scene.add(controller);
@@ -437,12 +448,7 @@ controller.addEventListener('select', () => {
   if (mode !== 'xr') return;
   if (!xrPlaced) {
     if (!reticle.visible) { toast('Point at the floor or a table'); return; }
-    const p = new THREE.Vector3().setFromMatrixPosition(reticle.matrix);
-    boardRoot.position.copy(p);
-    const cp = new THREE.Vector3().setFromMatrixPosition(renderer.xr.getCamera().matrixWorld);
-    boardRoot.rotation.y = Math.atan2(cp.x - p.x, cp.z - p.z);
-    boardRoot.visible = true; xrPlaced = true; reticle.visible = false;
-    $('hint2').textContent = 'Tap a piece, then a square. Pinch to resize and turn.';
+    xrPlaceReq = true;   // placed in the next XR frame, where the hit result can make an anchor
     return;
   }
   tmpM.identity().extractRotation(controller.matrixWorld);
@@ -454,7 +460,8 @@ document.querySelectorAll('#hud .panel, #hud button, .modal').forEach(el => el.a
 
 async function startXR() {
   try {
-    const session = await navigator.xr.requestSession('immersive-ar', { requiredFeatures: ['hit-test'], optionalFeatures: ['dom-overlay', 'local-floor'], domOverlay: { root: document.body } });
+    const session = await navigator.xr.requestSession('immersive-ar', { requiredFeatures: ['hit-test'], optionalFeatures: ['dom-overlay', 'local-floor', 'anchors'], domOverlay: { root: document.body } });
+    xrAnchorsOK = !session.enabledFeatures || session.enabledFeatures.includes('anchors');
     mode = 'xr'; enterHud();
     renderer.xr.setReferenceSpaceType('local');
     await renderer.xr.setSession(session);
@@ -480,7 +487,7 @@ async function startCam() {
   // default placement (in case no orientation data)
   camera.quaternion.setFromEuler(new THREE.Euler(-0.6, 0, 0));
   placeInFront(); placedOnce = false;
-  $('hint2').textContent = 'Tap a piece, then a square. Drag to move the board, pinch to resize and turn.';
+  $('hint2').textContent = 'Camera mode follows your phone\'s tilt only, so the board can drift. For a board that stays put, use Real board. Tap a piece, then a square.';
 }
 let orbit = null;
 function startDesk() {
@@ -491,22 +498,163 @@ function startDesk() {
   $('btnPlace').style.display = 'none';
   $('hint2').textContent = 'Click a piece, then a square. Drag to orbit, scroll to zoom.';
 }
+const BADGE = { xr: ['TRUE AR', 'xr'], cam: ['CAMERA MODE', 'cam'], board: ['REAL BOARD', 'board'], desk: ['3D', ''] };
+function setBadge(extra = '') { const [t, c] = BADGE[mode] || ['3D', '']; $('badge').textContent = t + extra; $('badge').className = c; }
 function enterHud() {
-  $('start').style.display = 'none'; $('hud').style.display = 'block';
+  $('start').style.display = 'none'; $('hud').style.display = 'block'; setBadge();
   if (mode !== 'xr' && mode !== 'cam') $('btnPlace').style.display = 'none';
   if (mode === 'cam') $('btnPlace').textContent = 'Recentre';
   refresh();
   if (pendingJoin) { joinGame(pendingJoin); pendingJoin = null; }
 }
 
+// ---------- WebXR frame: hit test, placement, anchor ----------
+const _p = new THREE.Vector3(), _q = new THREE.Quaternion(), _s = new THREE.Vector3();
+function dropAnchor() { if (xrAnchor) { try { xrAnchor.delete(); } catch (e) {} } xrAnchor = null; setBadge(); }
+function xrFrame(frame) {
+  const ref = renderer.xr.getReferenceSpace();
+  if (xrHitSource && !xrPlaced) {
+    const res = frame.getHitTestResults(xrHitSource);
+    if (res.length) {
+      const pose = res[0].getPose(ref); reticle.visible = true; reticle.matrix.fromArray(pose.transform.matrix);
+      if (xrPlaceReq) {
+        xrPlaceReq = false;
+        const p = new THREE.Vector3().setFromMatrixPosition(reticle.matrix);
+        boardRoot.position.copy(p);
+        const cp = new THREE.Vector3().setFromMatrixPosition(renderer.xr.getCamera().matrixWorld);
+        boardRoot.rotation.y = Math.atan2(cp.x - p.x, cp.z - p.z);
+        boardRoot.visible = true; xrPlaced = true; reticle.visible = false;
+        $('hint2').textContent = 'Tap a piece, then a square. Pinch to resize and turn. Walk around: it stays put.';
+        // Anchor it to the real surface so ARCore keeps it locked as tracking improves
+        dropAnchor();
+        const made = a => { xrAnchor = a; setBadge(' · ANCHORED'); };
+        if (xrAnchorsOK && res[0].createAnchor) res[0].createAnchor().then(made).catch(e => { console.warn('anchor', e); tryFrameAnchor(frame, ref, pose, made); });
+        else tryFrameAnchor(frame, ref, pose, made);
+      }
+    } else reticle.visible = false;
+  } else xrPlaceReq = false;
+  if (xrAnchor && xrPlaced) {
+    if (!frame.trackedAnchors || frame.trackedAnchors.has(xrAnchor)) {
+      const ap = frame.getPose(xrAnchor.anchorSpace, ref);
+      if (ap) { tmpM.fromArray(ap.transform.matrix); tmpM.decompose(_p, _q, _s); boardRoot.position.copy(_p); }
+    }
+  }
+}
+if (/[?&]debug=1/.test(location.search)) window.__xr = { xrFrame, set(o) { if ('mode' in o) mode = o.mode; if ('hit' in o) xrHitSource = o.hit; if ('placed' in o) xrPlaced = o.placed; if ('req' in o) xrPlaceReq = o.req; if ('anchorsOK' in o) xrAnchorsOK = o.anchorsOK; }, get: () => ({ placed: xrPlaced, anchor: !!xrAnchor, pos: boardRoot.position.toArray(), visible: boardRoot.visible, badge: $('badge').textContent }) };
+function tryFrameAnchor(frame, ref, pose, made) {
+  // fallback: anchor at the hit pose; if anchors aren't supported the board stays at a fixed pose in the 'local' space
+  if (xrAnchorsOK && frame.createAnchor) { try { frame.createAnchor(pose.transform, ref).then(made).catch(e => console.warn('anchor', e)); } catch (e) { console.warn('anchor', e); } }
+}
+
+// ---------- Real board mode: OpenCV finds the chessboard, pieces sit on it ----------
+const DEBUG = /[?&]debug=1/.test(location.search);
+const track = { cv: null, det: null, loading: false, seen: 0, lastSeen: -1e9, lostSince: 0, fx: null, rotOffset: 0, n: 0, fps: 0, fpsT: 0, fpsN: 0, canvas: null, ctx: null, log: [] };
+window.__ar = track;
+function loadCV() {
+  if (track.loading) return track.loading;
+  track.loading = new Promise((resolve, reject) => {
+    const sc = document.createElement('script'); sc.src = './lib/opencv.js'; sc.async = true;
+    sc.onload = async () => {
+      // note: the Emscripten module is a thenable, so never resolve a promise with it directly (wrap it)
+      try { let cv = window.cv; if (cv instanceof Promise) cv = await cv; if (!cv.Mat) await new Promise(r => { cv.onRuntimeInitialized = r; }); resolve({ cv }); } catch (e) { reject(e); }
+    };
+    sc.onerror = () => reject(new Error('opencv.js failed to load'));
+    document.head.appendChild(sc);
+  });
+  return track.loading;
+}
+async function startBoard() {
+  let stream = null;
+  try { stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: { ideal: 'environment' }, width: { ideal: 1280 }, height: { ideal: 720 } }, audio: false }); }
+  catch (e) { console.warn(e); toast('Camera needed for Real board mode'); return; }
+  mode = 'board'; enterHud();
+  const v = $('cam'); v.srcObject = stream; v.style.display = 'block'; v.play().catch(() => {});
+  scene.background = null; renderer.setClearColor(0, 0);
+  frame.visible = false; labels.forEach(l => l.visible = false);
+  boardRoot.visible = false; boardRoot.scale.setScalar(1); boardRoot.rotation.set(0, 0, 0);
+  camera.position.set(0, 0, 0); camera.quaternion.identity();
+  ['btnPlace', 'btnSmaller', 'btnBigger'].forEach(id => $(id).style.display = 'none');
+  $('btnPrint').style.display = ''; $('btnRotate').textContent = '⟳ 90°';
+  $('hint2').textContent = 'Loading board finder…';
+  refresh();
+  try {
+    const [{ cv }, mod] = await Promise.all([loadCV(), import('./lib/boardtrack.js')]);
+    track.cv = cv; track.det = mod.createBoardDetector(cv, { square: SQ, fovDeg: 65 });
+    track.canvas = document.createElement('canvas'); track.ctx = track.canvas.getContext('2d', { willReadFrequently: true });
+    $('hint2').textContent = 'Point at a real chessboard (or the printed one), whole board in view. Tap a piece, then a square.';
+  } catch (e) { console.error(e); $('hint2').textContent = 'Board finder failed to load: ' + e.message; }
+}
+const _up = new THREE.Vector3(), _fx = new THREE.Vector3(), _z = new THREE.Vector3(), _m = new THREE.Matrix4();
+const tgtP = new THREE.Vector3(), tgtQ = new THREE.Quaternion();
+function rotateBoard90() {
+  track.rotOffset = (track.rotOffset + 1) % 4;
+  if (track.fx && track.up) track.fx = new THREE.Vector3().crossVectors(track.up, track.fx).normalize();
+  toast('Board turned 90°');
+}
+function boardFrame(now) {
+  const v = $('cam');
+  // fps meter (render loop)
+  track.fpsN++; if (now - track.fpsT > 1000) { track.fps = Math.round(track.fpsN * 1000 / (now - track.fpsT)); track.fpsN = 0; track.fpsT = now; }
+  if (track.det && v.readyState >= 2 && v.videoWidth && (track.n++ % 2 === 0)) detectBoard(v, now);
+  const lost = now - track.lastSeen > 500;
+  boardRoot.visible = !lost;
+  $('lost').style.display = lost && track.det ? 'block' : 'none';
+  if (lost && !track.lostSince) track.lostSince = now;
+  if (!lost) track.lostSince = 0;
+}
+function detectBoard(v, now) {
+  const cv = track.cv, vw = v.videoWidth, vh = v.videoHeight;
+  const dw = 480, dh = Math.round(480 * vh / vw);
+  if (track.canvas.width !== dw || track.canvas.height !== dh) { track.canvas.width = dw; track.canvas.height = dh; }
+  track.ctx.drawImage(v, 0, 0, dw, dh);
+  const id = track.ctx.getImageData(0, 0, dw, dh);
+  const rgba = cv.matFromImageData(id), gray = new cv.Mat();
+  cv.cvtColor(rgba, gray, cv.COLOR_RGBA2GRAY);
+  let r = null;
+  try { r = track.det.detect(gray); } catch (e) { console.warn(e); }
+  rgba.delete(); gray.delete();
+  if (DEBUG) { track.log.push({ t: Math.round(now), probe: id.data[(2 * dw + 2) * 4], found: !!r, c: r ? [r.f * r.t[0] / r.t[2] + dw / 2, r.f * r.t[1] / r.t[2] + dh / 2].map(x => +(x / dw * vw).toFixed(1)) : null }); if (track.log.length > 2000) track.log.shift(); }
+  if (!r) return;
+  // camera projection to match the cover-fitted video
+  const fFull = r.f * vw / dw, sc = Math.max(innerWidth / vw, innerHeight / vh);
+  const fov = 2 * Math.atan((innerHeight / 2) / (sc * fFull)) * 180 / Math.PI;
+  if (Math.abs(camera.fov - fov) > 0.05 || camera.aspect !== innerWidth / innerHeight) { camera.fov = fov; camera.aspect = innerWidth / innerHeight; camera.updateProjectionMatrix(); }
+  // OpenCV camera (x right, y down, z forward) -> three camera (x right, y up, z back)
+  const R = r.R, cvv = (x, y, z) => new THREE.Vector3(x, -y, -z);
+  const au = cvv(R[0], R[3], R[6]), av = cvv(R[1], R[4], R[7]), n = cvv(R[2], R[5], R[8]);
+  const t3 = cvv(r.t[0], r.t[1], r.t[2]);
+  _up.copy(n); if (_up.dot(t3) > 0) _up.negate();      // up = towards the camera
+  const cands = [au, av, au.clone().negate(), av.clone().negate()];
+  let idx = 0;
+  const fresh = !track.fx || now - track.lastSeen > 10000;   // short look-aways keep the same orientation
+  if (fresh) {
+    // near side (bottom of the picture) is the side of the player at the bottom of the screen
+    let best = -Infinity;
+    cands.forEach((c, i) => { _z.crossVectors(c, _up); const down = -_z.y; if (down > best) { best = down; idx = i; } });
+    idx = (idx + track.rotOffset) % 4;
+  } else {
+    let best = -Infinity; cands.forEach((c, i) => { const d = c.dot(track.fx); if (d > best) { best = d; idx = i; } });
+  }
+  _fx.copy(cands[idx]).normalize();
+  _z.crossVectors(_fx, _up).normalize();
+  const y3 = new THREE.Vector3().crossVectors(_z, _fx).normalize();
+  track.fx = _fx.clone(); track.up = y3.clone();
+  _m.makeBasis(_fx, y3, _z).setPosition(t3);
+  _m.decompose(tgtP, tgtQ, _s);
+  if (fresh || boardRoot.position.distanceTo(tgtP) > 0.15) { boardRoot.position.copy(tgtP); boardRoot.quaternion.copy(tgtQ); }
+  else { boardRoot.position.lerp(tgtP, 0.55); boardRoot.quaternion.slerp(tgtQ, 0.55); }
+  track.lastSeen = now; track.seen++;
+}
+
 // ---------- buttons ----------
-$('btnAR').onclick = startXR; $('btnCam').onclick = startCam; $('btnDesk').onclick = startDesk;
+$('btnAR').onclick = startXR; $('btnCam').onclick = startCam; $('btnDesk').onclick = startDesk; $('btnBoard').onclick = startBoard;
+$('btnPrint').onclick = () => window.open('./checkerboard.png', '_blank');
 $('btnFlip').onclick = () => { viewBlack = !viewBlack; refresh(); };
 $('btnNew').onclick = $('btnNew2').onclick = () => { if (game.history().length && !confirm('Start a new game?')) return; newGame(); };
 $('btnBigger').onclick = () => boardRoot.scale.setScalar(Math.min(boardRoot.scale.x * 1.25, 6));
 $('btnSmaller').onclick = () => boardRoot.scale.setScalar(Math.max(boardRoot.scale.x / 1.25, 0.3));
-$('btnRotate').onclick = () => { boardRoot.rotation.y += Math.PI / 8; };
-$('btnPlace').onclick = () => { if (mode === 'xr') { xrPlaced = false; boardRoot.visible = false; $('hint2').textContent = 'Tap when the ring sits on a surface.'; } else { applyOrientation(); placeInFront(); } };
+$('btnRotate').onclick = () => { if (mode === 'board') rotateBoard90(); else boardRoot.rotation.y += Math.PI / 8; };
+$('btnPlace').onclick = () => { if (mode === 'xr') { dropAnchor(); xrPlaced = false; boardRoot.visible = false; $('hint2').textContent = 'Tap when the ring sits on a surface.'; } else { applyOrientation(); placeInFront(); } };
 $('btnOnline').onclick = () => { $('online').style.display = 'flex'; };
 $('btnCloseOnline').onclick = () => { $('online').style.display = 'none'; };
 $('btnCreate').onclick = createGame;
@@ -516,18 +664,23 @@ $('btnShare').onclick = async () => { try { if (navigator.share) await navigator
 
 let pendingJoin = new URLSearchParams(location.search).get('join');
 if (pendingJoin) { $('startInfo').textContent = `You're joining game ${pendingJoin.toUpperCase()} (you play Black). Pick a view to start.`; }
-if (navigator.xr) navigator.xr.isSessionSupported('immersive-ar').then(ok => { if (ok) $('btnAR').style.display = 'block'; }).catch(() => {});
+const isAndroid = /Android/i.test(navigator.userAgent), isIOS = /iPhone|iPad|iPod/i.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+function arNote(html) { $('arNote').innerHTML = html; $('arNote').style.display = 'block'; }
+const PLAY_AR = 'https://play.google.com/store/apps/details?id=com.google.ar.core';
+function noXR(why) {
+  if (isAndroid) arNote(`True AR (board locked to your table) isn't available here: ${why}. It needs <b>Chrome</b> on Android plus <a href="${PLAY_AR}" target="_blank">Google Play Services for AR</a> installed and up to date. Until then, use Real board.`);
+  else if (isIOS) arNote('iPhone Safari has no room tracking for websites, so use <b>Real board</b>: point at a real chessboard or a printed one and the pieces stay on it.');
+}
+if (navigator.xr) navigator.xr.isSessionSupported('immersive-ar').then(ok => { if (ok) { $('btnAR').style.display = 'block'; $('btnAR').textContent = 'True AR (place on a table)'; } else noXR('this browser or phone reports no WebXR AR support'); }).catch(() => noXR('WebXR AR check failed'));
+else noXR(window.isSecureContext ? 'this browser has no WebXR' : 'the page is not on https');
 if (!/Android|iPhone|iPad|iPod/i.test(navigator.userAgent) && !('ontouchstart' in window)) { $('btnDesk').className = 'primary'; }
 
 // ---------- loop ----------
 addEventListener('resize', () => { camera.aspect = innerWidth / innerHeight; camera.updateProjectionMatrix(); renderer.setSize(innerWidth, innerHeight); });
 renderer.setAnimationLoop((t, frame) => {
   if (mode === 'cam') { if (applyOrientation() && !placedOnce) placeInFront(); }
-  if (mode === 'xr' && frame && xrHitSource && !xrPlaced) {
-    const res = frame.getHitTestResults(xrHitSource);
-    if (res.length) { const pose = res[0].getPose(renderer.xr.getReferenceSpace()); reticle.visible = true; reticle.matrix.fromArray(pose.transform.matrix); }
-    else reticle.visible = false;
-  }
+  if (mode === 'xr' && frame) xrFrame(frame);
+  if (mode === 'board') boardFrame(t);
   if (orbit) orbit.update();
   if (mode) renderer.render(scene, camera);
 });

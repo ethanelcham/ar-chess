@@ -1,0 +1,536 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<title>AR Chess</title>
+<style>
+  html,body{margin:0;height:100%;overflow:hidden;background:#111;font-family:-apple-system,system-ui,Segoe UI,Roboto,sans-serif;color:#fff;-webkit-user-select:none;user-select:none;-webkit-tap-highlight-color:transparent}
+  #cam{position:fixed;inset:0;width:100%;height:100%;object-fit:cover;z-index:0;display:none;background:#000}
+  canvas#gl{position:fixed;inset:0;width:100%;height:100%;z-index:1;touch-action:none;display:block}
+  #hud{position:fixed;inset:0;z-index:2;pointer-events:none;display:none}
+  #hud .panel{pointer-events:auto}
+  .top{position:absolute;top:0;left:0;right:0;padding:calc(env(safe-area-inset-top) + 8px) 10px 8px;background:linear-gradient(#000a,#0000);display:flex;flex-direction:column;gap:4px}
+  #status{font-weight:700;font-size:17px;text-shadow:0 1px 3px #000}
+  #net{font-size:12px;opacity:.85}
+  .cap{font-size:20px;line-height:22px;min-height:22px;text-shadow:0 1px 2px #000;letter-spacing:1px}
+  .bottom{position:absolute;bottom:0;left:0;right:0;padding:8px 8px calc(env(safe-area-inset-bottom) + 10px);display:flex;flex-wrap:wrap;gap:6px;justify-content:center;background:linear-gradient(#0000,#000a)}
+  button{font:inherit;font-size:15px;border:0;border-radius:12px;padding:10px 13px;background:#ffffffe6;color:#111;font-weight:600}
+  button.primary{background:#2f7df6;color:#fff}
+  button.ghost{background:#ffffff26;color:#fff;border:1px solid #fff5}
+  #start{position:fixed;inset:0;z-index:5;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:12px;padding:24px;text-align:center;background:radial-gradient(circle at 50% 30%,#2a3550,#0d0f16)}
+  #start h1{margin:0;font-size:38px;letter-spacing:1px}
+  #start p{margin:0;max-width:360px;opacity:.85;line-height:1.4}
+  #start button{width:260px;padding:14px}
+  .modal{position:fixed;inset:0;z-index:6;background:#000b;display:none;align-items:center;justify-content:center}
+  .card{background:#1c2130;border-radius:16px;padding:18px;width:min(340px,90vw);display:flex;flex-direction:column;gap:10px;text-align:center}
+  .card input{font-size:22px;padding:10px;border-radius:10px;border:0;text-align:center;text-transform:uppercase;letter-spacing:4px}
+  #code{font-size:34px;font-weight:800;letter-spacing:6px}
+  #toast{position:fixed;left:50%;top:38%;transform:translateX(-50%);z-index:7;background:#000c;padding:10px 16px;border-radius:12px;display:none;font-weight:600}
+  #banner{position:absolute;left:50%;top:45%;transform:translate(-50%,-50%);background:#000d;border-radius:16px;padding:18px 22px;text-align:center;display:none;font-size:22px;font-weight:800}
+  #banner button{margin-top:10px}
+  #hint{font-size:12px;opacity:.8}
+</style>
+<script type="importmap">
+{"imports":{"three":"./lib/three.module.js","three/addons/":"./lib/addons/"}}
+</script>
+</head>
+<body>
+<video id="cam" playsinline muted autoplay></video>
+<canvas id="gl"></canvas>
+
+<div id="start">
+  <h1>♞ AR Chess</h1>
+  <p id="startInfo">Put a chessboard in your room and play: pass and play on one phone, or online against another phone.</p>
+  <button id="btnAR" class="primary" style="display:none">Start AR (place on a surface)</button>
+  <button id="btnCam" class="primary">Start camera view</button>
+  <button id="btnDesk" class="ghost">3D board only (no camera)</button>
+  <p id="hint">iPhone: tap Start, then allow camera and motion.</p>
+</div>
+
+<div id="hud">
+  <div class="top">
+    <div id="status" class="panel">White to move</div>
+    <div id="net"></div>
+    <div class="cap" id="capW"></div>
+    <div class="cap" id="capB"></div>
+    <div id="hint2" style="font-size:12px;opacity:.8"></div>
+  </div>
+  <div id="banner" class="panel"><div id="bannerText"></div><button id="btnNew2">New game</button></div>
+  <div class="bottom panel" id="bar">
+    <button id="btnFlip">⇅ Flip</button>
+    <button id="btnOnline">Online</button>
+    <button id="btnSmaller">−</button>
+    <button id="btnBigger">+</button>
+    <button id="btnRotate">⟳</button>
+    <button id="btnPlace">Re-place</button>
+    <button id="btnNew">New</button>
+  </div>
+</div>
+
+<div class="modal panel" id="online">
+  <div class="card">
+    <div style="font-size:20px;font-weight:800">Play online</div>
+    <div id="onlineMain">
+      <button class="primary" id="btnCreate" style="width:100%">Create game (you play White)</button>
+      <div style="margin:10px 0;opacity:.7">or join a friend</div>
+      <input id="joinCode" maxlength="6" placeholder="CODE" autocomplete="off">
+      <button id="btnJoin" style="width:100%;margin-top:8px">Join</button>
+    </div>
+    <div id="onlineHost" style="display:none">
+      <div>Your room code</div>
+      <div id="code">-----</div>
+      <button id="btnShare" class="primary">Share link</button>
+      <div id="shareLink" style="font-size:12px;word-break:break-all;opacity:.8"></div>
+    </div>
+    <div id="onlineStatus" style="font-size:14px;opacity:.85"></div>
+    <button class="ghost" id="btnLeave" style="display:none">Leave online game</button>
+    <button class="ghost" id="btnCloseOnline">Close</button>
+  </div>
+</div>
+<div id="toast"></div>
+
+<script src="./lib/peerjs.min.js"></script>
+<script type="module">
+import * as THREE from 'three';
+import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+import { Chess } from './lib/chess.js';
+
+const $ = id => document.getElementById(id);
+const game = new Chess();
+let mode = null;            // 'xr' | 'cam' | 'desk'
+let viewBlack = false;      // board shown from black's side
+let selected = null, legal = [];
+const SQ = 0.05;            // metres per square
+
+// ---------- three setup ----------
+const canvas = $('gl');
+const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, alpha: true });
+renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+renderer.setSize(innerWidth, innerHeight);
+renderer.shadowMap.enabled = true;
+const scene = new THREE.Scene();
+const camera = new THREE.PerspectiveCamera(65, innerWidth / innerHeight, 0.01, 50);
+scene.add(new THREE.HemisphereLight(0xffffff, 0x445566, 1.6));
+const sun = new THREE.DirectionalLight(0xffffff, 2.2);
+sun.position.set(0.3, 1, 0.4); sun.castShadow = true;
+sun.shadow.mapSize.set(1024, 1024);
+Object.assign(sun.shadow.camera, { left: -0.4, right: 0.4, top: 0.4, bottom: -0.4, near: 0.01, far: 3 });
+scene.add(sun);
+
+const boardRoot = new THREE.Group();   // placed in the world (position, yaw, user scale)
+const content = new THREE.Group();     // square units; flipped for black view
+content.scale.setScalar(SQ);
+boardRoot.add(content);
+scene.add(boardRoot);
+sun.target = boardRoot;
+
+// board
+const tiles = {};
+const files = 'abcdefgh';
+const sqPos = sq => new THREE.Vector3(files.indexOf(sq[0]) - 3.5, 0, 3.5 - (+sq[1] - 1));
+const LIGHT = new THREE.Color(0xeed8b0), DARK = new THREE.Color(0x8b5a3a);
+const frame = new THREE.Mesh(new THREE.BoxGeometry(8.7, 0.3, 8.7), new THREE.MeshStandardMaterial({ color: 0x3b2416, roughness: 0.6 }));
+frame.position.y = -0.17; frame.receiveShadow = true; content.add(frame);
+const tileGeo = new THREE.BoxGeometry(1, 0.1, 1);
+for (let f = 0; f < 8; f++) for (let r = 1; r <= 8; r++) {
+  const sq = files[f] + r;
+  const m = new THREE.Mesh(tileGeo, new THREE.MeshStandardMaterial({ roughness: 0.7 }));
+  m.position.copy(sqPos(sq)); m.position.y = -0.05;
+  m.receiveShadow = true; m.userData.sq = sq; m.userData.base = (f + r) % 2 === 0 ? DARK : LIGHT;
+  content.add(m); tiles[sq] = m;
+}
+// file/rank labels
+function label(text, x, z) {
+  const c = document.createElement('canvas'); c.width = c.height = 64;
+  const g = c.getContext('2d'); g.fillStyle = '#e8d2a8'; g.font = 'bold 44px sans-serif';
+  g.textAlign = 'center'; g.textBaseline = 'middle'; g.fillText(text, 32, 34);
+  const m = new THREE.Mesh(new THREE.PlaneGeometry(0.32, 0.32), new THREE.MeshBasicMaterial({ map: new THREE.CanvasTexture(c), transparent: true }));
+  m.rotation.x = -Math.PI / 2; m.position.set(x, -0.015, z); content.add(m); return m;
+}
+const labels = [];
+for (let i = 0; i < 8; i++) { labels.push(label(files[i], i - 3.5, 4.18)); labels.push(label(String(i + 1), -4.18, 3.5 - i)); }
+
+// ---------- pieces (low-poly lathe) ----------
+const matW = new THREE.MeshStandardMaterial({ color: 0xf3e7d0, roughness: 0.45, flatShading: true });
+const matB = new THREE.MeshStandardMaterial({ color: 0x26262b, roughness: 0.35, metalness: 0.1, flatShading: true });
+const V = (a) => a.map(([x, y]) => new THREE.Vector2(x, y));
+const base = r => [[0, 0], [r, 0], [r, 0.07], [r * 0.86, 0.11], [r * 0.76, 0.16]];
+const lathe = pts => new THREE.LatheGeometry(V(pts), 14);
+const PIECES = {
+  p: () => [[lathe([...base(0.33), [0.19, 0.2], [0.12, 0.42], [0.2, 0.46], [0.2, 0.5], [0.08, 0.53], [0, 0.53]])], [new THREE.SphereGeometry(0.15, 10, 8), 0, 0.64, 0]],
+  r: () => { const a = [[lathe([...base(0.36), [0.26, 0.2], [0.22, 0.72], [0.3, 0.76], [0.3, 0.95], [0, 0.95]])]];
+    for (let i = 0; i < 4; i++) { const t = i * Math.PI / 2 + Math.PI / 4; a.push([new THREE.BoxGeometry(0.13, 0.12, 0.13), Math.cos(t) * 0.21, 1.0, Math.sin(t) * 0.21]); } return a; },
+  b: () => [[lathe([...base(0.35), [0.2, 0.2], [0.12, 0.62], [0.24, 0.66], [0.24, 0.7], [0.12, 0.73], [0.18, 0.86], [0.17, 0.97], [0.1, 1.08], [0.02, 1.13], [0, 1.13]])], [new THREE.SphereGeometry(0.055, 8, 6), 0, 1.17, 0]],
+  q: () => { const a = [[lathe([...base(0.38), [0.24, 0.2], [0.13, 0.82], [0.28, 0.87], [0.28, 0.91], [0.15, 0.94], [0.23, 1.12], [0.27, 1.2], [0, 1.13]])], [new THREE.SphereGeometry(0.08, 8, 6), 0, 1.26, 0]];
+    for (let i = 0; i < 8; i++) { const t = i * Math.PI / 4; a.push([new THREE.SphereGeometry(0.045, 6, 4), Math.cos(t) * 0.25, 1.21, Math.sin(t) * 0.25]); } return a; },
+  k: () => [[lathe([...base(0.38), [0.25, 0.2], [0.14, 0.86], [0.29, 0.91], [0.29, 0.95], [0.16, 0.98], [0.25, 1.22], [0, 1.26]])], [new THREE.BoxGeometry(0.08, 0.32, 0.08), 0, 1.4, 0], [new THREE.BoxGeometry(0.24, 0.08, 0.08), 0, 1.43, 0]],
+  n: () => { const body = new THREE.BoxGeometry(0.3, 0.52, 0.34); body.rotateX(-0.25);
+    const head = new THREE.BoxGeometry(0.26, 0.22, 0.52); head.rotateX(0.35);
+    const ear = new THREE.ConeGeometry(0.06, 0.14, 4);
+    return [[lathe([...base(0.36), [0.25, 0.2], [0.24, 0.27], [0, 0.27]])], [body, 0, 0.5, 0.02], [head, 0, 0.8, -0.12], [ear, 0.08, 0.97, 0.06], [ear, -0.08, 0.97, 0.06]]; },
+};
+const geoCache = {};
+function makePiece(type, color) {
+  const parts = geoCache[type] ||= PIECES[type]();
+  const g = new THREE.Group();
+  for (const [geo, x = 0, y = 0, z = 0] of parts) {
+    const m = new THREE.Mesh(geo, color === 'w' ? matW : matB);
+    m.position.set(x, y, z); m.castShadow = true; g.add(m);
+  }
+  if (type === 'n' && color === 'b') g.rotation.y = Math.PI;
+  return g;
+}
+const pieceGroup = new THREE.Group(); content.add(pieceGroup);
+const markGroup = new THREE.Group(); content.add(markGroup);
+const dotGeo = new THREE.CylinderGeometry(0.17, 0.17, 0.03, 20);
+const ringGeo = new THREE.RingGeometry(0.36, 0.48, 24); ringGeo.rotateX(-Math.PI / 2);
+const markMat = new THREE.MeshBasicMaterial({ color: 0x22c55e, transparent: true, opacity: 0.8 });
+
+// ---------- render board state ----------
+function lastMove() { const h = game.history({ verbose: true }); return h[h.length - 1]; }
+function kingSquare(color) {
+  const b = game.board();
+  for (let i = 0; i < 8; i++) for (let j = 0; j < 8; j++) { const p = b[i][j]; if (p && p.type === 'k' && p.color === color) return files[j] + (8 - i); }
+}
+function refresh() {
+  pieceGroup.clear(); markGroup.clear();
+  const b = game.board();
+  for (let i = 0; i < 8; i++) for (let j = 0; j < 8; j++) {
+    const p = b[i][j]; if (!p) continue;
+    const sq = files[j] + (8 - i);
+    const g = makePiece(p.type, p.color);
+    g.position.copy(sqPos(sq)); if (sq === selected) g.position.y = 0.3;
+    g.userData.sq = sq; pieceGroup.add(g);
+  }
+  const lm = lastMove(); const chk = game.in_check() ? kingSquare(game.turn()) : null;
+  for (const sq in tiles) {
+    const c = tiles[sq].userData.base.clone();
+    if (lm && (sq === lm.from || sq === lm.to)) c.lerp(new THREE.Color(0xf6e05e), 0.55);
+    if (sq === selected) c.lerp(new THREE.Color(0x3b82f6), 0.6);
+    if (sq === chk) c.lerp(new THREE.Color(0xef4444), 0.8);
+    tiles[sq].material.color.copy(c);
+  }
+  for (const m of legal) {
+    const mk = new THREE.Mesh(m.captured ? ringGeo : dotGeo, markMat);
+    mk.position.copy(sqPos(m.to)); mk.position.y = 0.02; markGroup.add(mk);
+  }
+  content.rotation.y = viewBlack ? Math.PI : 0;
+  for (const l of labels) l.rotation.z = viewBlack ? Math.PI : 0;
+  updateHud();
+}
+const GLYPH = { w: { p: '♙', n: '♘', b: '♗', r: '♖', q: '♕', k: '♔' }, b: { p: '♟', n: '♞', b: '♝', r: '♜', q: '♛', k: '♚' } };
+function updateHud() {
+  const h = game.history({ verbose: true });
+  const takenBy = { w: [], b: [] };
+  for (const m of h) if (m.captured) takenBy[m.color].push(GLYPH[m.color === 'w' ? 'b' : 'w'][m.captured]);
+  $('capW').textContent = takenBy.w.length ? 'White took: ' + takenBy.w.join('') : '';
+  $('capB').textContent = takenBy.b.length ? 'Black took: ' + takenBy.b.join('') : '';
+  const side = game.turn() === 'w' ? 'White' : 'Black';
+  let s = `${side} to move` + (game.in_check() ? ' (check!)' : '');
+  if (net.color) s += net.color === game.turn() ? ' (you)' : ' (opponent)';
+  let over = '';
+  if (game.in_checkmate()) over = `Checkmate! ${game.turn() === 'w' ? 'Black' : 'White'} wins`;
+  else if (game.in_stalemate()) over = 'Stalemate: draw';
+  else if (game.in_threefold_repetition()) over = 'Draw by repetition';
+  else if (game.insufficient_material()) over = 'Draw: insufficient material';
+  else if (game.in_draw()) over = 'Draw (50-move rule)';
+  $('status').textContent = over || s;
+  $('banner').style.display = over ? 'block' : 'none';
+  $('bannerText').textContent = over;
+}
+let toastT;
+function toast(msg) { const t = $('toast'); t.textContent = msg; t.style.display = 'block'; clearTimeout(toastT); toastT = setTimeout(() => t.style.display = 'none', 1600); }
+
+// ---------- move logic ----------
+function pick(sq) {
+  if (!sq || game.game_over()) return;
+  if (net.color && net.color !== game.turn()) { toast("Opponent's turn"); return; }
+  const target = legal.find(m => m.to === sq);
+  if (selected && target) return doMove(selected, sq);
+  const p = game.get(sq);
+  if (p && p.color === game.turn()) {
+    if (selected === sq) { selected = null; legal = []; }
+    else { selected = sq; legal = game.moves({ square: sq, verbose: true }); }
+  } else if (selected) { toast('Illegal move'); selected = null; legal = []; }
+  else if (p) toast(`${game.turn() === 'w' ? 'White' : 'Black'} to move`);
+  refresh();
+}
+function doMove(from, to, promotion = 'q', remote = false) {
+  const ply = game.history().length;
+  const m = game.move({ from, to, promotion });
+  selected = null; legal = [];
+  if (!m) { if (!remote) toast('Illegal move'); refresh(); return null; }
+  if (!remote) netSend({ t: 'move', ply, from, to, promotion });
+  if (navigator.vibrate) navigator.vibrate(15);
+  refresh(); return m;
+}
+function newGame(remote = false) { game.reset(); selected = null; legal = []; if (!remote) netSend({ t: 'new' }); refresh(); }
+
+// ---------- online (PeerJS) ----------
+const net = { peer: null, conn: null, color: null, code: null, host: false, retry: null };
+const PREFIX = 'archess-ae-';
+function setNet(msg) { $('net').textContent = msg; $('onlineStatus').textContent = msg; }
+function netSend(o) { if (net.conn && net.conn.open) net.conn.send(o); }
+function movesList() { return game.history({ verbose: true }).map(m => ({ from: m.from, to: m.to, promotion: m.promotion })); }
+function adopt(moves) {
+  game.reset();
+  for (const m of moves) if (!game.move(m)) break;
+  selected = null; legal = []; refresh();
+}
+function onData(d) {
+  if (d.t === 'hello') {
+    const mine = movesList(), theirs = d.moves || [];
+    const prefix = (a, b) => a.every((m, i) => b[i] && b[i].from === m.from && b[i].to === m.to);
+    if (theirs.length > mine.length && prefix(mine, theirs)) adopt(theirs);
+    else if (!net.host && !(mine.length >= theirs.length && prefix(theirs, mine))) adopt(theirs);
+  } else if (d.t === 'move') {
+    const n = game.history().length;
+    if (d.ply < n) return;
+    if (d.ply > n || !doMove(d.from, d.to, d.promotion, true)) netSend({ t: 'hello', moves: movesList(), resync: true });
+  } else if (d.t === 'new') newGame(true);
+}
+function wire(conn) {
+  net.conn = conn;
+  conn.on('open', () => { setNet(`Online: connected. You are ${net.color === 'w' ? 'White' : 'Black'}.`); conn.send({ t: 'hello', moves: movesList() }); $('online').style.display = 'none'; toast('Connected!'); refresh(); });
+  conn.on('data', onData);
+  conn.on('close', () => { if (net.conn !== conn) return; setNet('Opponent disconnected. Reconnecting…'); if (!net.host) scheduleRejoin(); });
+  conn.on('error', e => console.warn('conn', e));
+}
+function scheduleRejoin() { clearTimeout(net.retry); net.retry = setTimeout(() => { if (net.code && !net.host) connectTo(net.code); }, 2500); }
+function connectTo(code) {
+  if (!net.peer || net.peer.destroyed) return;
+  if (net.peer.disconnected) { net.peer.reconnect(); }
+  wire(net.peer.connect(PREFIX + code, { reliable: true }));
+}
+function makePeer(id) {
+  const p = id ? new Peer(id, { debug: 1 }) : new Peer({ debug: 1 });
+  p.on('disconnected', () => { if (!p.destroyed) setTimeout(() => !p.destroyed && p.reconnect(), 1500); });
+  return p;
+}
+function randCode() { const a = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789'; let s = ''; for (let i = 0; i < 5; i++) s += a[Math.floor(Math.random() * a.length)]; return s; }
+function leave() {
+  clearTimeout(net.retry);
+  if (net.peer) net.peer.destroy();
+  Object.assign(net, { peer: null, conn: null, color: null, code: null, host: false });
+  setNet(''); $('onlineHost').style.display = 'none'; $('onlineMain').style.display = 'block'; $('btnLeave').style.display = 'none'; refresh();
+}
+function createGame() {
+  if (net.peer) leave();
+  const code = randCode();
+  Object.assign(net, { code, host: true, color: 'w' });
+  const p = net.peer = makePeer(PREFIX + code);
+  setNet('Connecting to game server…');
+  p.on('open', () => {
+    $('code').textContent = code;
+    const link = location.origin + location.pathname + '?join=' + code;
+    $('shareLink').textContent = link; net.link = link;
+    $('onlineMain').style.display = 'none'; $('onlineHost').style.display = 'block'; $('btnLeave').style.display = 'block';
+    setNet(`Room ${code}: waiting for opponent…`);
+  });
+  p.on('connection', c => {
+    if (net.conn && net.conn.open && net.conn !== c) { try { net.conn.close(); } catch (e) {} }
+    wire(c);
+  });
+  p.on('error', e => { if (e.type === 'unavailable-id') { leave(); createGame(); } else setNet('Online error: ' + e.type); });
+  viewBlack = false; newGame(true);
+}
+function joinGame(code) {
+  code = (code || '').trim().toUpperCase(); if (code.length < 4) { toast('Enter the room code'); return; }
+  if (net.peer) leave();
+  Object.assign(net, { code, host: false, color: 'b' });
+  const p = net.peer = makePeer();
+  setNet(`Joining ${code}…`); $('btnLeave').style.display = 'block';
+  p.on('open', () => connectTo(code));
+  p.on('error', e => { setNet(e.type === 'peer-unavailable' ? `Room ${code} not found yet, retrying…` : 'Online error: ' + e.type); scheduleRejoin(); });
+  viewBlack = true; newGame(true);
+}
+window.__chess = { game, pick, net, refresh, state: () => ({ fen: game.fen(), mode, net: { color: net.color, open: !!(net.conn && net.conn.open), code: net.code } }), createGame, joinGame };
+
+// ---------- picking ----------
+const ray = new THREE.Raycaster();
+function sqFromHits(hits) {
+  for (const h of hits) { let o = h.object; while (o && !o.userData.sq) o = o.parent; if (o) return o.userData.sq; }
+  return null;
+}
+function pickTargets() { return [...pieceGroup.children, ...Object.values(tiles)]; }
+function pickScreen(x, y) {
+  const ndc = new THREE.Vector2((x / innerWidth) * 2 - 1, -(y / innerHeight) * 2 + 1);
+  ray.setFromCamera(ndc, camera);
+  pick(sqFromHits(ray.intersectObjects(pickTargets(), true)));
+}
+
+// ---------- gestures (camera + desktop) ----------
+const ptrs = new Map(); let g0 = null, moved = false, dragOff = null;
+const plane = new THREE.Plane(), hitP = new THREE.Vector3();
+function planeHit(x, y) {
+  ray.setFromCamera(new THREE.Vector2((x / innerWidth) * 2 - 1, -(y / innerHeight) * 2 + 1), camera);
+  plane.set(new THREE.Vector3(0, 1, 0), -boardRoot.position.y);
+  return ray.ray.intersectPlane(plane, hitP) ? hitP.clone() : null;
+}
+function two() { const [a, b] = [...ptrs.values()]; return { d: Math.hypot(a.x - b.x, a.y - b.y), ang: Math.atan2(b.y - a.y, b.x - a.x) }; }
+canvas.addEventListener('pointerdown', e => {
+  ptrs.set(e.pointerId, { x: e.clientX, y: e.clientY, sx: e.clientX, sy: e.clientY });
+  if (ptrs.size === 1) { moved = false; dragOff = null; }
+  if (ptrs.size === 2) { const t = two(); g0 = { ...t, s: boardRoot.scale.x, r: boardRoot.rotation.y }; moved = true; }
+});
+canvas.addEventListener('pointermove', e => {
+  const p = ptrs.get(e.pointerId); if (!p) return;
+  p.x = e.clientX; p.y = e.clientY;
+  if (ptrs.size === 2 && g0 && mode !== 'desk') {
+    const t = two();
+    boardRoot.scale.setScalar(THREE.MathUtils.clamp(g0.s * t.d / g0.d, 0.3, 6));
+    boardRoot.rotation.y = g0.r - (t.ang - g0.ang);
+  } else if (ptrs.size === 1 && Math.hypot(p.x - p.sx, p.y - p.sy) > 12) {
+    moved = true;
+    if (mode === 'cam') {
+      const h = planeHit(p.x, p.y); if (!h) return;
+      if (!dragOff) { const h0 = planeHit(p.sx, p.sy); dragOff = h0 ? boardRoot.position.clone().sub(h0) : new THREE.Vector3(); }
+      boardRoot.position.x = h.x + dragOff.x; boardRoot.position.z = h.z + dragOff.z;
+    }
+  }
+});
+const up = e => {
+  const p = ptrs.get(e.pointerId); if (!p) return;
+  if (ptrs.size === 1 && !moved && mode !== 'xr') pickScreen(p.x, p.y);
+  ptrs.delete(e.pointerId); if (ptrs.size < 2) g0 = null;
+};
+canvas.addEventListener('pointerup', up); canvas.addEventListener('pointercancel', e => { ptrs.delete(e.pointerId); g0 = null; });
+
+// XR pinch via dom-overlay touches
+const hud = $('hud'); let xp = null;
+hud.addEventListener('touchstart', e => { if (mode === 'xr' && e.touches.length === 2) { const [a, b] = e.touches; xp = { d: Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY), ang: Math.atan2(b.clientY - a.clientY, b.clientX - a.clientX), s: boardRoot.scale.x, r: boardRoot.rotation.y }; } });
+hud.addEventListener('touchmove', e => { if (mode === 'xr' && xp && e.touches.length === 2) { const [a, b] = e.touches; const d = Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY); boardRoot.scale.setScalar(THREE.MathUtils.clamp(xp.s * d / xp.d, 0.3, 6)); boardRoot.rotation.y = xp.r - (Math.atan2(b.clientY - a.clientY, b.clientX - a.clientX) - xp.ang); } });
+hud.addEventListener('touchend', e => { if (e.touches.length < 2) xp = null; });
+
+// ---------- device orientation (camera fallback) ----------
+let orient = null;
+const zee = new THREE.Vector3(0, 0, 1), eul = new THREE.Euler(), q0 = new THREE.Quaternion(), q1 = new THREE.Quaternion(-Math.sqrt(0.5), 0, 0, Math.sqrt(0.5));
+function applyOrientation() {
+  if (!orient || orient.alpha == null) return false;
+  const d = THREE.MathUtils.DEG2RAD;
+  const so = (screen.orientation ? screen.orientation.angle : window.orientation || 0) * d;
+  eul.set(orient.beta * d, orient.alpha * d, -orient.gamma * d, 'YXZ');
+  camera.quaternion.setFromEuler(eul); camera.quaternion.multiply(q1); camera.quaternion.multiply(q0.setFromAxisAngle(zee, -so));
+  return true;
+}
+let placedOnce = false;
+function placeInFront() {
+  const f = new THREE.Vector3(0, 0, -1).applyQuaternion(camera.quaternion); f.y = 0;
+  if (f.length() < 0.2) { f.copy(new THREE.Vector3(0, 1, 0).applyQuaternion(camera.quaternion)); f.y = 0; }
+  if (f.length() < 0.01) f.set(0, 0, -1);
+  f.normalize();
+  boardRoot.position.copy(f.clone().multiplyScalar(0.6)).add(new THREE.Vector3(0, -0.55, 0));
+  boardRoot.rotation.y = Math.atan2(-f.x, -f.z);
+  placedOnce = true;
+}
+
+// ---------- WebXR ----------
+let xrHitSource = null, xrPlaced = false;
+const reticle = new THREE.Mesh(new THREE.RingGeometry(0.06, 0.08, 32).rotateX(-Math.PI / 2), new THREE.MeshBasicMaterial({ color: 0x5eead4 }));
+reticle.matrixAutoUpdate = false; reticle.visible = false; scene.add(reticle);
+const controller = renderer.xr.getController(0); scene.add(controller);
+const tmpM = new THREE.Matrix4();
+controller.addEventListener('select', () => {
+  if (mode !== 'xr') return;
+  if (!xrPlaced) {
+    if (!reticle.visible) { toast('Point at the floor or a table'); return; }
+    const p = new THREE.Vector3().setFromMatrixPosition(reticle.matrix);
+    boardRoot.position.copy(p);
+    const cp = new THREE.Vector3().setFromMatrixPosition(renderer.xr.getCamera().matrixWorld);
+    boardRoot.rotation.y = Math.atan2(cp.x - p.x, cp.z - p.z);
+    boardRoot.visible = true; xrPlaced = true; reticle.visible = false;
+    $('hint2').textContent = 'Tap a piece, then a square. Pinch to resize and turn.';
+    return;
+  }
+  tmpM.identity().extractRotation(controller.matrixWorld);
+  ray.ray.origin.setFromMatrixPosition(controller.matrixWorld);
+  ray.ray.direction.set(0, 0, -1).applyMatrix4(tmpM);
+  pick(sqFromHits(ray.intersectObjects(pickTargets(), true)));
+});
+document.querySelectorAll('#hud .panel, #hud button, .modal').forEach(el => el.addEventListener('beforexrselect', e => e.preventDefault()));
+
+async function startXR() {
+  try {
+    const session = await navigator.xr.requestSession('immersive-ar', { requiredFeatures: ['hit-test'], optionalFeatures: ['dom-overlay', 'local-floor'], domOverlay: { root: document.body } });
+    mode = 'xr'; enterHud();
+    renderer.xr.setReferenceSpaceType('local');
+    await renderer.xr.setSession(session);
+    scene.background = null;
+    boardRoot.visible = false; xrPlaced = false; boardRoot.scale.setScalar(1);
+    $('hint2').textContent = 'Move the phone slowly, then tap when the ring sits on a surface.';
+    const vs = await session.requestReferenceSpace('viewer');
+    xrHitSource = await session.requestHitTestSource({ space: vs });
+    session.addEventListener('end', () => { xrHitSource = null; location.reload(); });
+  } catch (e) { console.warn(e); toast('AR could not start, using camera view'); startCam(); }
+}
+async function startCam() {
+  const perm = (window.DeviceOrientationEvent && typeof DeviceOrientationEvent.requestPermission === 'function') ? DeviceOrientationEvent.requestPermission().catch(() => 'denied') : Promise.resolve('granted');
+  let stream = null;
+  try { stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: { ideal: 'environment' }, width: { ideal: 1280 }, height: { ideal: 720 } }, audio: false }); }
+  catch (e) { console.warn(e); toast('No camera: showing the board only'); }
+  const p = await perm;
+  mode = 'cam'; enterHud();
+  if (stream) { const v = $('cam'); v.srcObject = stream; v.style.display = 'block'; v.play().catch(() => {}); scene.background = null; renderer.setClearColor(0, 0); }
+  else scene.background = new THREE.Color(0x1b2233);
+  camera.position.set(0, 0, 0); camera.fov = 62; camera.updateProjectionMatrix();
+  if (p === 'granted') addEventListener('deviceorientation', e => { orient = e; });
+  // default placement (in case no orientation data)
+  camera.quaternion.setFromEuler(new THREE.Euler(-0.6, 0, 0));
+  placeInFront(); placedOnce = false;
+  $('hint2').textContent = 'Tap a piece, then a square. Drag to move the board, pinch to resize and turn.';
+}
+let orbit = null;
+function startDesk() {
+  mode = 'desk'; enterHud();
+  scene.background = new THREE.Color(0x1b2233);
+  camera.position.set(0, 0.42, 0.42); camera.lookAt(0, 0, 0);
+  orbit = new OrbitControls(camera, canvas); orbit.target.set(0, 0, 0); orbit.enablePan = false; orbit.minDistance = 0.2; orbit.maxDistance = 2; orbit.update();
+  $('btnPlace').style.display = 'none';
+  $('hint2').textContent = 'Click a piece, then a square. Drag to orbit, scroll to zoom.';
+}
+function enterHud() {
+  $('start').style.display = 'none'; $('hud').style.display = 'block';
+  if (mode !== 'xr' && mode !== 'cam') $('btnPlace').style.display = 'none';
+  if (mode === 'cam') $('btnPlace').textContent = 'Recentre';
+  refresh();
+  if (pendingJoin) { joinGame(pendingJoin); pendingJoin = null; }
+}
+
+// ---------- buttons ----------
+$('btnAR').onclick = startXR; $('btnCam').onclick = startCam; $('btnDesk').onclick = startDesk;
+$('btnFlip').onclick = () => { viewBlack = !viewBlack; refresh(); };
+$('btnNew').onclick = $('btnNew2').onclick = () => { if (game.history().length && !confirm('Start a new game?')) return; newGame(); };
+$('btnBigger').onclick = () => boardRoot.scale.setScalar(Math.min(boardRoot.scale.x * 1.25, 6));
+$('btnSmaller').onclick = () => boardRoot.scale.setScalar(Math.max(boardRoot.scale.x / 1.25, 0.3));
+$('btnRotate').onclick = () => { boardRoot.rotation.y += Math.PI / 8; };
+$('btnPlace').onclick = () => { if (mode === 'xr') { xrPlaced = false; boardRoot.visible = false; $('hint2').textContent = 'Tap when the ring sits on a surface.'; } else { applyOrientation(); placeInFront(); } };
+$('btnOnline').onclick = () => { $('online').style.display = 'flex'; };
+$('btnCloseOnline').onclick = () => { $('online').style.display = 'none'; };
+$('btnCreate').onclick = createGame;
+$('btnJoin').onclick = () => joinGame($('joinCode').value);
+$('btnLeave').onclick = leave;
+$('btnShare').onclick = async () => { try { if (navigator.share) await navigator.share({ title: 'AR Chess', text: `Join my AR Chess game, code ${net.code}`, url: net.link }); else { await navigator.clipboard.writeText(net.link); toast('Link copied'); } } catch (e) {} };
+
+let pendingJoin = new URLSearchParams(location.search).get('join');
+if (pendingJoin) { $('startInfo').textContent = `You're joining game ${pendingJoin.toUpperCase()} (you play Black). Pick a view to start.`; }
+if (navigator.xr) navigator.xr.isSessionSupported('immersive-ar').then(ok => { if (ok) $('btnAR').style.display = 'block'; }).catch(() => {});
+if (!/Android|iPhone|iPad|iPod/i.test(navigator.userAgent) && !('ontouchstart' in window)) { $('btnDesk').className = 'primary'; }
+
+// ---------- loop ----------
+addEventListener('resize', () => { camera.aspect = innerWidth / innerHeight; camera.updateProjectionMatrix(); renderer.setSize(innerWidth, innerHeight); });
+renderer.setAnimationLoop((t, frame) => {
+  if (mode === 'cam') { if (applyOrientation() && !placedOnce) placeInFront(); }
+  if (mode === 'xr' && frame && xrHitSource && !xrPlaced) {
+    const res = frame.getHitTestResults(xrHitSource);
+    if (res.length) { const pose = res[0].getPose(renderer.xr.getReferenceSpace()); reticle.visible = true; reticle.matrix.fromArray(pose.transform.matrix); }
+    else reticle.visible = false;
+  }
+  if (orbit) orbit.update();
+  if (mode) renderer.render(scene, camera);
+});
+refresh();
+</script>
+</body>
+</html>
